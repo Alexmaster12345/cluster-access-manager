@@ -15,7 +15,8 @@ from wsgiref.simple_server import make_server, WSGIServer
 from socketserver import ThreadingMixIn
 
 from config import Config
-from db import DB
+from db import DB as PostgresDB
+from db_sqlite import DB as SQLiteDB
 
 app = Flask(__name__)
 app.config["JSON_SORT_KEYS"] = False
@@ -438,15 +439,18 @@ def main() -> None:
     _setup_logging(_cfg.log_level)
     logger.info("Cluster Access Manager starting on %s:%d", _cfg.host, _cfg.port)
 
-    if not args.no_db:
+    if args.no_db or _cfg.database_url.startswith("sqlite"):
+        _db = SQLiteDB.connect(_cfg.database_url if _cfg.database_url.startswith("sqlite") else "sqlite://")
+        logger.info("Using SQLite (in-memory) — data will not persist across restarts")
+    else:
         try:
-            _db = DB.connect(_cfg.database_url)
+            _db = PostgresDB.connect(_cfg.database_url)
             logger.info("PostgreSQL connected")
-            threading.Thread(
-                target=_cleanup_loop, args=(_cfg.cleanup_interval,), daemon=True
-            ).start()
         except Exception as e:
-            logger.warning("DB unavailable (%s) — running without persistence", e)
+            logger.warning("PostgreSQL unavailable (%s) — falling back to SQLite", e)
+            _db = SQLiteDB.connect("sqlite://")
+
+    threading.Thread(target=_cleanup_loop, args=(_cfg.cleanup_interval,), daemon=True).start()
 
     server = make_server(_cfg.host, _cfg.port, app, server_class=_ThreadedWSGI)
     logger.info("Dashboard at http://%s:%d", _cfg.host, _cfg.port)
